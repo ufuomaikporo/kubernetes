@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-vault-agent-config
+  namespace: {{ .Values.namespace }}
+data:
+  agent-config.hcl: |
+{{ .Files.Get "policies/spark-agent-config.hcl" | indent 4 }}

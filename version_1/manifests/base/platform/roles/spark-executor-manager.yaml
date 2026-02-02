@@ -1,0 +1,11 @@
+# Create a Role - Defines what actions are allowed within the 
+# specified namespace on the specifed resources 
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: data-platform-dev  # Ensure this matches your notebook's namespace
+  name: spark-executor-manager
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps", "persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "watch", "delete", "patch", "deletecollection"]

@@ -1,0 +1,21 @@
+# Assign the role to the Spark Notebook Service Account
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  # Uses the binding name from values or defaults to a unique name based on the release
+  name: {{ .Values.rbac.executor.bindingName | default (printf "%s-executor-binding" (include "spark-notebook.fullname" .)) }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "spark-notebook.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rbac
+# Note: There is no 'spec' field in a RoleBinding. Fields are direct children of the root.
+subjects:
+  - kind: ServiceAccount
+    # Points to the ServiceAccount name defined in your updated values.yaml
+    name: {{ .Values.serviceAccount.name | default (include "spark-notebook.fullname" .) }}
+    namespace: {{ .Release.Namespace | quote }}
+roleRef:
+  kind: Role
+  # Ensures this matches the Role name helper logic used in your Role template
+  name: {{ .Values.rbac.executor.roleName | default (printf "%s-executor-role" (include "spark-notebook.fullname" .)) }}
+  apiGroup: rbac.authorization.k8s.io

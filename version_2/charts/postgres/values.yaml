@@ -1,0 +1,36 @@
+# charts/postgres/values.yaml
+namespace: "data-platform-dev"
+replicaCount: 1
+
+labels:
+  environment: dev
+  app: postgres
+
+image:
+  repository: postgres
+  tag: "18.1"
+  pullPolicy: IfNotPresent
+
+vault:
+  address: "http://vault-dev.vault-dev.svc.cluster.local:8200"
+  role: postgres-admin-role
+  secretPath: "kv/data/{{ .Release.Namespace }}/postgres/admin"
+
+service:
+  name: postgres-svc
+  type: NodePort
+  port: 5432
+  portName: postgres-port
+  targetPort: 5432
+  nodePort: 31500
+
+pvc:
+  name: postgres-pvc
+  storageClassName: local-path
+  accessMode: ReadWriteOnce
+  size: 10Gi
+
+# Persistence Configuration
+
+serviceAccount:
+  name: postgres-sa

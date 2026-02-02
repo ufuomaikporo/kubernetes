@@ -1,0 +1,21 @@
+pid_file = "/tmp/vault-agent.pid"
+
+auto_auth {
+  method "kubernetes" {
+    mount_path = "auth/kubernetes"
+    config = {
+      role = "spark-notebook-role"
+    }
+  }
+  sink "file" {
+    config = {
+      path = "/etc/secrets/postgres/creds.env"
+    }
+  }
+}
+
+template {
+  source = "/etc/vault/templates/postgres_creds.tpl"
+  destination = "/etc/secrets/postgres/postgres-creds.env"
+}
+

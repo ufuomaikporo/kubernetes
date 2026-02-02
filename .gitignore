@@ -1,0 +1,6 @@
+docker/spark/tarballs/
+*.tar.gz
+*.tgz
+.vs/
+bin/
+obj/

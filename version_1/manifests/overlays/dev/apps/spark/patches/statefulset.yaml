@@ -1,0 +1,11 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spark-notebook
+spec:
+  template:
+    spec:
+      containers:
+      - name: spark-notebook
+        image: localhost:5000/spark-delta:4.0.1-Build-v1.0
+        imagePullPolicy: Always

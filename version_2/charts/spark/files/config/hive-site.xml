@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+<configuration>
+    <!-- 1. Database Connection URL -->
+    <property>
+        <name>javax.jdo.option.ConnectionURL</name>
+        <value>jdbc:postgresql://postgres-svc.data-platform-dev.svc.cluster.local:5432/spark_metastore?currentSchema=public&amp;reWriteBatchedInserts=true</value>
+    </property>
+
+    <!-- 2. JDBC Driver for PostgreSQL -->
+    <property>
+        <name>javax.jdo.option.ConnectionDriverName</name>
+        <value>org.postgresql.Driver</value>
+    </property>
+
+    <!-- 3. Spark Warehouse Directory -->
+    <property>
+        <name>hive.metastore.warehouse.dir</name>
+        <value>/opt/spark/warehouse</value>
+    </property>
+
+    <!-- 4. PostgreSQL Specific Schema Mechanism -->
+    <property>
+        <name>datanucleus.autoStartMechanism</name>
+        <value>SchemaTable</value>
+    </property>
+
+    <!-- 5. Schematool Settings (Unlocking the DB) -->
+    <property>
+        <name>hive.metastore.schema.verification</name>
+        <value>false</value>
+        <description>Must be false during schematool to allow version reconciliation</description>
+    </property>
+
+    <property>
+        <name>hive.metastore.schema.verification.record.version</name>
+        <value>false</value>
+        <description>Must be false; schematool will handle the version record itself</description>
+    </property>
+
+    <property>
+        <name>datanucleus.schema.autoCreateAll</name>
+        <value>false</value>
+        <description>Set to false so schematool uses its official scripts, not auto-generation</description>
+    </property>
+
+    <property>
+        <name>datanucleus.fixedDatastore</name>
+        <value>false</value>
+        <description>REQUIRED: Must be false for schematool to allow schema modifications</description>
+    </property>
+
+    <property>
+        <name>datanucleus.schema.validateTables</name>
+        <value>false</value>
+        <description>Prevents validation errors during the initial creation of tables like DBS</description>
+    </property>
+
+    <property>
+        <name>datanucleus.schema.validateConstraints</name>
+        <value>false</value>
+        <description>Ensures foreign keys in the DBS table are created without pre-check failures</description>
+    </property>
+
+    <!-- 6. Performance & Compatibility -->
+    <property>
+        <name>hive.metastore.try.direct.sql</name>
+        <value>false</value>
+        <description>Essential for PostgreSQL compatibility during initialization</description>
+    </property>
+
+    <property>
+        <name>datanucleus.identifier.case</name>
+        <value>LowerCase</value>
+        <description>Ensures PostgreSQL handles table/index names correctly</description>
+    </property>
+
+    <property>
+        <name>hive.exec.scratchdir</name>
+        <value>/tmp/hive</value>
+    </property>
+
+    <property>
+        <name>hive.metastore.stats.autogather</name>
+        <value>false</value>
+    </property>
+</configuration>

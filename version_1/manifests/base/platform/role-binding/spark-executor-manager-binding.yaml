@@ -1,0 +1,14 @@
+# Assign the role to a Service Account
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spark-executor-manager-binding
+  namespace: data-platform-dev
+subjects:
+  - kind: ServiceAccount
+    name: spark-notebook-sa  # The SA your pod is currently using
+    namespace: data-platform-dev
+roleRef:
+  kind: Role
+  name: spark-executor-manager
+  apiGroup: rbac.authorization.k8s.io

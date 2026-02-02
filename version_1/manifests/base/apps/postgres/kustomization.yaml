@@ -1,0 +1,46 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: data-platform-dev
+
+resources:
+  - statefulset.yaml
+  - service.yaml
+  - postgres-pvc.yaml
+
+images:
+  - name: localhost:5000/spark-delta
+    newTag: 4.0.1-Build-v1.0
+
+# CORRECTED SYNTAX: labels must be a list of configuration objects
+labels:
+  - pairs:
+      app: postgres
+    includeSelectors: true
+    includeTemplates: true
+
+configMapGenerator:
+  - name: postgres-init-scripts
+    files:
+      - create-database.sql=init-scripts/create-database.sql
+    options:
+      disableNameSuffixHash: true
+
+  - name: postgres-config
+    files:
+      - postgresql.conf=config/postgresql.conf
+      - pg_hba.conf=config/pg_hba.conf
+    options:
+      disableNameSuffixHash: true     
+
+  - name: postgres-vault-agent-config
+    files:
+      - agent-config.hcl=policies/postgres-agent-config.hcl
+    options:
+      disableNameSuffixHash: true
+
+  - name: postgres-vault-agent-templates
+    files:
+      - policies/postgres-admin-creds.tpl
+    options:
+      disableNameSuffixHash: true

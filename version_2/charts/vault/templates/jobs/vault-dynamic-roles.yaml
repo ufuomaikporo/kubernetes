@@ -1,0 +1,76 @@
+{{- if .Values.dynamicDbRolesEnabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vault-dynamic-roles
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.labels.app }}
+        env: {{ .Values.labels.environment }}
+    spec:
+      serviceAccountName: vault-token-reviewer-sa
+      restartPolicy: OnFailure
+      containers:
+        - name: vault-roles
+          image: hashicorp/vault:1.15.2
+          env:
+            - name: VAULT_ADDR
+              value: "http://vault-dev.{{ .Release.Namespace }}:8200"
+            - name: VAULT_TOKEN
+              value: "root"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              
+              # 1. Wait for Vault API
+              until vault status > /dev/null 2>&1 || [ $? -eq 2 ]; do
+                echo "Waiting for Vault API..."
+                sleep 2
+              done
+
+              # 2. Idempotent Secret Engine Enablement
+              if vault secrets list -format=json | grep -q '\"database/\"'; then 
+                echo "Database secrets engine already enabled."
+              else 
+                vault secrets enable -path=database database || true
+              fi
+
+              # 3. Configure PostgreSQL Connection
+              # Using "*" allows all roles defined in the loop below to connect
+              echo "Configuring database connection: {{ .Values.postgres.metastore_dbname }}"
+              vault write database/config/{{ .Values.postgres.metastore_dbname }} \
+                  plugin_name="postgresql-database-plugin" \
+                  allowed_roles="*" \
+                  connection_url="postgresql://{{`{{username}}`}}:{{`{{password}}`}}@{{ .Values.postgres.host }}:5432/{{ .Values.postgres.metastore_dbname }}?sslmode=disable" \
+                  username="{{ .Values.postgres.username }}" \
+                  password="{{ .Values.postgres.password }}"
+
+              # 4. Create Dynamic Postgres Roles
+              vault write database/roles/{{ (index .Values.dynamicDbRoles 0).name }} \
+                  db_name="{{ (index .Values.dynamicDbRoles 0).db_name }}" \
+                  creation_statements="{{ (index .Values.dynamicDbRoles 0).creation_statements }}" \
+                  {{- if (index .Values.dynamicDbRoles 0).revocation_statements }}
+                  revocation_statements="{{ (index .Values.dynamicDbRoles 0).revocation_statements }}" \
+                  {{- end }}
+                  default_ttl="{{ (index .Values.dynamicDbRoles 0).default_ttl }}" \
+                  max_ttl="{{ (index .Values.dynamicDbRoles 0).max_ttl }}"
+
+              # 5. Bind Kubernetes ServiceAccount to the role
+              echo "Binding Kubernetes Auth role for Spark"
+              vault write auth/kubernetes/role/spark-metastore-role \
+                bound_service_account_names="spark-sa" \
+                bound_service_account_namespaces="{{ .Values.appNamespace }}" \
+                policies="metastore-admin-policy" \
+                audience="k3s" \
+                ttl="24h"
+
+              echo "Dynamic Secrets configuration complete."
+{{- end }}

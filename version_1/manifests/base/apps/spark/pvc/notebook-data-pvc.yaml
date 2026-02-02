@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: notebook-data-pvc
+  namespace: data-platform-dev
+spec:
+  accessModes:
+    - ReadWriteOnce  # Required so multiple executor pods can write to it
+  resources:
+    requests:
+      storage: 5Gi
+      

@@ -1,0 +1,91 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vault-init
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.labels.app }}
+        env: {{ .Values.labels.environment }}
+    spec:
+      serviceAccountName: vault-token-reviewer-sa
+      restartPolicy: OnFailure
+      containers:
+        - name: vault-init
+          image: hashicorp/vault:1.15.2
+          env:
+            - name: VAULT_ADDR
+              value: "{{ .Values.vault.address }}"
+            - name: VAULT_TOKEN
+              value: "root"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              # 1. Wait for Vault
+              until vault status > /dev/null 2>&1 || [ $? -eq 2 ]; do
+                echo "Waiting for Vault..."
+                sleep 2
+              done
+
+              # 2. Idempotent enablement (Errors expected on upgrade)
+              vault secrets enable -path=kv kv-v2 || true
+              vault auth enable kubernetes || true
+
+              # 3. Configure Kubernetes Auth
+              vault write auth/kubernetes/config \
+                kubernetes_host="https://kubernetes.default.svc.cluster.local:443" \
+                disable_iss_validation=true
+
+              # 3. STATIC SECRETS LOOP (Corrected Pathing)
+              {{- /* Define the variable in the Helm context so it's rendered as plain text */ -}}
+              {{- $ns := .Values.appNamespace | default "data-platform-dev" -}}
+              
+              {{- range .Values.staticSecrets }}
+              # Helm will render this as: vault kv put "kv/data-platform-dev/postgres/admin" ...
+              echo "Writing secret to path: kv/{{ $ns }}/{{ .path }}"
+              
+              # Helm renders the command correctly using the variables
+              vault kv put "kv/{{ $ns }}/{{ .path }}" \
+                {{- /* Use $.Values to access the global variables from inside a range loop */ -}}
+                username={{ $.Values.postgres.username | quote }} \
+                password={{ $.Values.postgres.password | quote }} \
+                host={{ $.Values.postgres.host | quote }} \
+                admin_dbname={{ $.Values.postgres.admin_dbname | quote }} \
+                metastore_dbname={{ $.Values.postgres.metastore_dbname | quote }}
+              {{- end }}
+
+              # 5. Policies
+              # Note: Policies are global in Vault, but paths within them should match the $ns used above
+              vault policy write postgres-admin-policy /vault/policies/postgres-admin-policy.hcl
+              vault policy write spark-notebook-policy /vault/policies/spark-notebook-policy.hcl
+
+              # 6. Kubernetes Role Bindings
+              # Uses the dynamic $ns to ensure the ServiceAccount is bound in the correct application namespace
+              vault write auth/kubernetes/role/postgres-admin-role \
+                bound_service_account_names="postgres-sa" \
+                bound_service_account_namespaces="{{ $ns }}" \
+                policies="postgres-admin-policy" \
+                audience="k3s" \
+                ttl="24h"
+
+              vault write auth/kubernetes/role/spark-notebook-role \
+                bound_service_account_names="spark-notebook-sa" \
+                bound_service_account_namespaces="{{ $ns }}" \
+                policies="spark-notebook-policy" \
+                audience="k3s" \
+                ttl="24h"
+
+          volumeMounts:
+            - name: policies
+              mountPath: /vault/policies
+      volumes:
+        - name: policies
+          configMap:
+            name: vault-policies

@@ -1,0 +1,77 @@
+# Default values for spark-notebook
+# These match the helpers updated for 2026 best practices
+
+# Broad application grouping name
+appNameOverride: "spark"
+
+# Instance-specific overrides (used by fullname helper)
+nameOverride: "notebook"
+fullnameOverride: ""
+
+# Environment grouping
+env: "dev"
+namespace: "data-platform-dev"
+
+# Updated Section: Standardized for templates
+image:
+  repository: localhost:5000/spark-delta
+  tag: 4.0.1-Build-v1.0
+  pullPolicy: IfNotPresent
+
+spark:
+  notebook:
+    replicas: 1
+    port: 8888
+    fsGroup: 1000 # Critical for PVC permissions in StatefulSets
+    
+  executor:
+    instances: 1
+    memory: "2g"
+    cores: 1
+
+# Database Configuration
+postgres:
+  serviceName: "postgres-svc" # Set this to your actual postgres service name
+  namespace: "data-platform-dev"
+  dbname: "spark_metastore"
+
+# Maps to the ConfigMaps your volumes reference
+configMaps:
+  hiveConfig: hive-configmap          
+  sparkConfig: spark-notebook-config  
+  workfiles: spark-workfiles-configmap
+  jupyterlabConfig: jupyterlab-configmap
+
+
+# Vault Configuration for Dynamic DB Credentials
+vault:
+  address: "http://vault-dev.vault-dev.svc.cluster.local:8200"
+  role: "spark-notebook-role"
+  metastoreSecretPath: "database/creds/metastore-admin-role"
+
+# Service Configuration
+service:
+  name: spark-notebook-svc
+  type: NodePort
+  port: 8888
+  targetPort: 8888
+  nodePort: 31504
+
+# Identity and Security
+serviceAccount:
+  name: spark-notebook-sa
+
+rbac:
+  create: true
+  executor:
+    roleName: spark-executor-manager
+    bindingName: spark-executor-manager-binding
+
+# Persistence Configuration
+pvc:
+  name: spark-notebook-pvc
+  eventLogName: spark-event-log-pvc
+  warehouseName: spark-warehouse-pvc
+  storageClassName: local-path
+  accessMode: ReadWriteOnce
+  size: 10Gi

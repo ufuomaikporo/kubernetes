@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: StatefulSet # Using Job or StatefulSet as per your architecture
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }} # Use .Release.Namespace directly
+spec:
+  serviceName: {{ .Values.service.name }}
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{.Values.labels.app}}
+  template:
+    metadata:
+      labels:
+        app: {{.Values.labels.app}}
+        env: {{ .Values.labels.environment }}
+      annotations:
+        # 1. Enable injection
+        vault.hashicorp.com/agent-inject: "true"     
+        # 2. Fix unique annotation keys
+        vault.hashicorp.com: "true" 
+        vault.hashicorp.com: {{ .Values.vault.address | default "http://vault-dev.vault-dev.svc.cluster.local:8200" | quote }}
+        vault.hashicorp.com: "auth/kubernetes"
+        vault.hashicorp.com/role: {{ .Values.vault.role | quote }}   
+        # 3. Use TPL to evaluate the dynamic secret path from values.yaml
+        {{- $fullSecretPath := tpl .Values.vault.secretPath . }}
+        vault.hashicorp.com/agent-inject-secret-postgres-admin: {{ $fullSecretPath | quote }}
+
+        # 4. Correct Template (Access .Data.data for KV-V2)
+        vault.hashicorp.com/agent-inject-template-postgres-admin: |
+          {{- $resolvedPath := tpl .Values.vault.secretPath . }}
+          {{`{{- with secret "`}}{{ $resolvedPath }}{{`" -}}
+          export POSTGRES_USER="{{ .Data.data.username }}"
+          export POSTGRES_PASSWORD="{{ .Data.data.password }}"
+          export POSTGRES_DB="{{ .Data.data.dbname }}"
+          {{- end -}}`}}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      containers:
+      - name: postgres
+        image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+        # Standard Postgres entrypoint expects variables, we source them first
+        command: ["bash", "-c"]
+        args:
+          - |
+            echo "Waiting for secrets..."
+            until [ -s /vault/secrets/postgres-admin ]; do sleep 1; done
+            source /vault/secrets/postgres-admin
+
+            echo
+            echo "Starting PostgreSQL..."
+            # Exec the original entrypoint so it remains PID 1
+            exec docker-entrypoint.sh postgres
+        volumeMounts:
+        - name: postgres-data
+          mountPath: /var/lib/postgresql
+        - name: config
+          mountPath: /etc/postgresql
+        - name: init-scripts
+          mountPath: /docker-entrypoint-initdb.d
+      volumes:
+      - name: postgres-data
+        persistentVolumeClaim:
+          claimName: {{ .Values.pvc.name | default "postgres-pvc" }}
+      - name: config
+        configMap:
+          name: postgres-config
+      - name: init-scripts
+        configMap:
+          name: postgres-init-scripts
+  
+  # volumeClaimTemplates:
+  # - metadata:
+  #     name: {{ .Values.pvc.name }}
+  #   spec:
+  #     accessModes: [ "ReadWriteOnce" ]
+  #     storageClassName: {{ .Values.pvc.storageClassName }}
+  #     resources:
+  #       requests:
+  #         storage: {{ .Values.pvc.size }}

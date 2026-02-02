@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-scripts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ .Values.labels.app }}
+    env: {{ .Values.labels.environment }}
+data:
+  create-database.sql: |-
+{{ (.Files.Get "files/init-scripts/create-database.sql") | indent 4 }}

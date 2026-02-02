@@ -1,0 +1,51 @@
+namespace: ""
+appNamespace: "data-platform-dev"
+
+labels:
+  environment: dev
+  app: vault
+
+vault:
+  address: "http://vault-dev.vault-dev:8200"
+  rbac:
+    create: true
+  server:
+    dev:
+      enabled: true
+      devRootToken: "root"
+    serviceAccount:
+      create: true
+      name: "vault-token-reviewer-sa"
+    authDelegator:
+      enabled: true
+    extraEnvironmentVars: {}
+
+# Configuration for Postgres connection used by Vault
+postgres:
+  username: "postgres"
+  password: "" # Passed via --set-string
+  host: ""     # Passed via --set (Use FQDN)
+  admin_dbname: "postgres"
+  metastore_dbname: "spark_metastore"
+
+staticSecrets:
+  - path: "postgres/admin"
+    data:
+      username: "postgres"
+      # These reference the postgres block above via the Job's tpl logic
+      password: "{{ .Values.postgres.password }}"
+      host: "{{ .Values.postgres.host }}"
+      admin_dbname: "{{ .Values.postgres.admin_dbname }}"
+      metastore_dbname: "{{ .Values.postgres.metastore_dbname }}"
+
+dynamicDbRolesEnabled: true
+
+
+dynamicDbRoles:
+  - name: "metastore-admin-role"
+    db_name: "spark_metastore"
+    # Use single quotes for SQL string literals and double quotes for identifiers
+    creation_statements: 'CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD ''{{password}}'' VALID UNTIL ''{{expiration}}'' INHERIT; GRANT metastore_admin_group TO \"{{name}}\"; ALTER ROLE \"{{name}}\" SET ROLE metastore_admin_group;'
+    revocation_statements: 'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ''{{name}}''; DROP ROLE \"{{name}}\";'
+    default_ttl: "1h"
+    max_ttl: "24h"

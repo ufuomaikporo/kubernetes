@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-vault-agent-templates
+  namespace: {{ .Values.namespace }}
+data:
+  metastore-admin-creds.tpl: |
+{{ .Files.Get "policies/metastore-admin-creds.tpl" | indent 4 }}
+  hive-init-creds.tpl: |
+{{ .Files.Get "policies/hive-init-creds.tpl" | indent 4 }}

@@ -1,0 +1,118 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Uses the helper defined in _helpers.tpl to ensure unique naming
+  name: hive-metastore-init
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "spark-notebook.labels" . | nindent 4 }}
+  annotations:
+    # HELM HOOKS: Ensures initialization runs after the DB and ConfigMaps are ready
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation, after-hook-succeeded
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation, hook-succeeded
+spec:
+  # Automatically cleans up the job pod 1 hour after successful completion
+  ttlSecondsAfterFinished: 3600 
+  template:
+    metadata:
+      labels:
+        {{- include "spark-notebook.selectorLabels" . | nindent 8 }}
+      annotations:
+        # 1. Enable injection
+        vault.hashicorp.com/agent-inject: "true"  
+        vault.hashicorp.com/agent-pre-populate-only: "true"   
+
+        # 2. Unique keys to prevent collisions
+        vault.hashicorp.com: "true"
+        vault.hashicorp.com: {{ .Values.vault.address | default "http://vault-dev.vault-dev.svc.cluster.local:8200" | quote }}
+        vault.hashicorp.com: "auth/kubernetes"
+        vault.hashicorp.com/role: {{ .Values.vault.role | quote }}  
+
+        # 3. Dynamic Database Secret Path
+        {{- $fullSecretPath := tpl .Values.vault.metastoreSecretPath . }}
+        vault.hashicorp.com/agent-inject-secret-metastore-admin: {{ $fullSecretPath | quote }}
+
+        # 4. Template for Dynamic DB Credentials
+        vault.hashicorp.com/agent-inject-template-metastore-admin: |
+          {{`{{- with secret "`}}{{ $fullSecretPath }}{{`" -}}
+          export HIVE_METASTORE_DB_USER="{{ .Data.username }}"
+          export HIVE_METASTORE_DB_PASSWORD="{{ .Data.password }}"
+          {{- end -}}`}}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name | default "spark-notebook-sa" }}
+      restartPolicy: OnFailure
+      initContainers:
+      - name: wait-for-postgres
+        image: busybox:1.37
+        command:
+        - /bin/sh
+        - -c
+        - |
+          # FQDN is required for cross-namespace or strict network-policy environments
+          until nc -zv {{ .Values.postgres.serviceName }}.{{ .Values.namespace }}.svc.cluster.local 5432; do
+            echo
+            echo "Waiting for PostgreSQL at {{ .Values.postgres.serviceName }}..."
+            sleep 2
+          done
+      containers:
+      - name: schematool
+        image: {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            set -e
+
+            echo "Waiting for Vault secrets..."
+            # Load credentials provided by the Vault agent
+            source /vault/secrets/metastore-admin
+
+            echo
+            echo "Checking Hive Metastore schema status..."
+            echo
+            # FQDN prevents "hostname resolving error" during psql connection
+            
+            CHECK_DB=$(PGPASSWORD="$HIVE_METASTORE_DB_PASSWORD" psql \
+              -h "$METASTORE_HOST" \
+              -U "$HIVE_METASTORE_DB_USER" \
+              -d "{{ .Values.postgres.dbname }}" -tAc "SELECT 1 FROM information_schema.tables WHERE table_name='VERSION'")
+
+            if [ "$CHECK_DB" = "1" ]; then
+              echo "Hive Metastore already initialized. Skipping Metastore initialization."
+              exit 0
+            else
+              echo "Metastore version table not found. Initializing schema..."
+              java -cp "/opt/hive/conf:/opt/hive/lib/*:/opt/spark/jars/*:/opt/hadoop/share/hadoop/common/*" \
+                org.apache.hive.beeline.HiveSchemaTool \
+                -dbType postgres \
+                -userName "$HIVE_METASTORE_DB_USER" \
+                -passWord "$HIVE_METASTORE_DB_PASSWORD" \
+                -initSchema \
+                --verbose
+            fi
+        env:
+          - name: METASTORE_DB_URL
+            value: "jdbc:postgresql://{{ .Values.postgres.serviceName }}.{{ .Values.namespace }}.svc.cluster.local:5432/{{ .Values.postgres.dbname }}"
+          - name: METASTORE_HOST
+            value: "{{ .Values.postgres.serviceName }}.{{ .Values.namespace }}.svc.cluster.local"
+          - name: HADOOP_HOME
+            value: /opt/spark
+          - name: HIVE_HOME
+            value: /opt/hive
+          - name: HIVE_CONF_DIR
+            value: /opt/hive/conf
+        volumeMounts:
+        - name: hive-config
+          mountPath: /opt/hive/conf/hive-site.xml
+          subPath: hive-site.xml
+        - name: spark-config
+          mountPath: /opt/spark/conf
+      volumes:
+      - name: hive-config
+        configMap:
+          name: {{ .Values.configMaps.hiveConfig }}
+      - name: spark-config
+        configMap:
+          name: {{ .Values.configMaps.sparkConfig }}
+  backoffLimit: 3

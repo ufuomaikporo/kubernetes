@@ -1,0 +1,100 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hive-metastore-init
+  namespace: data-platform-dev
+spec:
+  ttlSecondsAfterFinished: 3600 
+  template:
+    metadata:
+      annotations:
+        # Enable Vault injection
+        vault.hashicorp.com/agent-inject: "true"
+        # Causes vault agent to exist only for the init phase
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        # Specify the Vault role for Kubernetes Auth
+        vault.hashicorp.com/role: "spark-notebook-role" 
+        # FIX: Append '-db-creds' to the key to make it unique
+        vault.hashicorp.com/agent-inject-secret-db-creds: "database/creds/metastore-admin-role"
+        # FIX: Append '-db-creds' here to link this template to the secret above
+        vault.hashicorp.com/agent-inject-template-db-creds: |
+          {{- with secret "database/creds/metastore-admin-role" -}}
+          export HIVE_METASTORE_DB_USER="{{ .Data.username }}"
+          export HIVE_METASTORE_DB_PASSWORD="{{ .Data.password }}"
+          {{- end -}}
+    spec:
+      # Ensure the pod has a ServiceAccount authorized in Vault
+      serviceAccountName: spark-notebook-sa 
+      restartPolicy: OnFailure
+      initContainers:
+      - name: wait-for-postgres
+        image: busybox:1.37
+        command:
+        - /bin/sh
+        - -c
+        - |
+          until nc -zv postgres-svc.data-platform-dev.svc.cluster.local 5432; do
+            echo "Waiting for PostgreSQL..."
+            sleep 2
+          done
+      containers:
+      - name: schematool
+        image: localhost:5000/spark-delta:4.0.1-Build-v1.0
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            # Source Vault credentials
+            source /vault/secrets/db-creds
+
+            echo "Checking Hive Metastore schema..."
+            echo 
+
+            # Check if the metastore is already initialized 
+            CHECK_DB=$(PGPASSWORD="$HIVE_METASTORE_DB_PASSWORD" psql -h postgres-svc -U "$HIVE_METASTORE_DB_USER" -d spark_metastore -tAc "SELECT 1 FROM information_schema.tables WHERE table_name='VERSION'")
+
+            # Initialize the metastore if not already done
+            if [ "$CHECK_DB" = "1" ]; then
+              echo
+              echo "Hive Metastore already initialized. Skipping..."
+              echo
+            else
+              echo
+              echo "Metastore not found. Initializing Hive 2.3.10 schema..."
+              echo
+              java -cp "/opt/hive/conf:/opt/hive/lib/*:/opt/spark/jars/*:/opt/hadoop/share/hadoop/common/*" \
+                org.apache.hive.beeline.HiveSchemaTool \
+                -dbType postgres \
+                -userName "$HIVE_METASTORE_DB_USER" \
+                -passWord "$HIVE_METASTORE_DB_PASSWORD" \
+                -initSchema
+                --verbose
+            fi
+        env:
+          - name: METASTORE_DB_URL
+            value: "jdbc:postgresql://postgres-svc.data-platform-dev.svc.cluster.local:5432/spark_metastore"
+          - name: HADOOP_HOME
+            value: /opt/spark
+          - name: HADOOP_PREFIX
+            value: /opt/spark
+          - name: HIVE_HOME
+            value: /opt/hive
+          - name: HIVE_CONF_DIR
+            value: /opt/hive/conf
+        volumeMounts:
+        - name: hive-config
+          mountPath: /opt/hive/conf/hive-site.xml
+          subPath: hive-site.xml
+        - name: spark-config
+          mountPath: /opt/spark/conf
+
+      volumes:
+      - name: hive-config
+        configMap:
+          name: hive-configmap
+      - name: spark-config
+        configMap:
+          name: spark-notebook-config
+  completions: 1
+  parallelism: 1
+  backoffLimit: 3
+

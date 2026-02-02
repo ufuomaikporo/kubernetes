@@ -1,0 +1,131 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "spark-notebook.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "spark-notebook.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.spark.notebook.replicas }}
+  # serviceName links to the Headless Service for stable DNS (e.g. spark-notebook-0.spark-notebook-svc)
+  serviceName: {{ .Values.service.name | default (include "spark-notebook.fullname" .) }}
+  selector:
+    matchLabels:
+      {{- include "spark-notebook.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spark-notebook.selectorLabels" . | nindent 8 }}
+      annotations:
+        # 1. Enable injection
+        vault.hashicorp.com/agent-inject: "true"     
+
+        # 2. Unique keys to prevent collisions
+        vault.hashicorp.com: "true"
+        vault.hashicorp.com: {{ .Values.vault.address | default "http://vault-dev.vault-dev.svc.cluster.local:8200" | quote }}
+        vault.hashicorp.com: "auth/kubernetes"
+        vault.hashicorp.com/role: {{ .Values.vault.role | quote }}  
+
+        # 3. Dynamic Database Secret Path
+        {{- $fullSecretPath := tpl .Values.vault.metastoreSecretPath . }}
+        vault.hashicorp.com/agent-inject-secret-metastore-admin: {{ $fullSecretPath | quote }}
+
+        # 4. Template for Dynamic DB Credentials
+        vault.hashicorp.com/agent-inject-template-metastore-admin: |
+          {{`{{- with secret "`}}{{ $fullSecretPath }}{{`" -}}
+          export HIVE_METASTORE_DB_USER="{{ .Data.username }}"
+          export HIVE_METASTORE_DB_PASSWORD="{{ .Data.password }}"
+          {{- end -}}`}}
+
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name | default "spark-notebook-sa" }}
+      securityContext:
+        fsGroup: {{ .Values.spark.notebook.fsGroup | default 1000 }}
+      containers:
+      - name: spark-notebook
+        image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag }}
+        imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            echo "Waiting for Vault secrets..."
+            # Vault Agent places secrets in /vault/secrets/
+            while [ ! -f /vault/secrets/metastore-admin ]; do
+              sleep 2
+            done
+
+            echo "Secrets found. Sourcing environment..."
+            source /vault/secrets/metastore-admin
+
+            echo "Connecting to metastore: $METASTORE_HOST as user: $HIVE_METASTORE_DB_USER"
+
+            echo "Starting JupyterLab..."
+            exec jupyter lab \
+              --ServerApp.ip=0.0.0.0 \
+              --ServerApp.port=8888 \
+              --ServerApp.allow_root=True \
+              --ServerApp.root_dir=/home/spark/notebooks \
+              --ServerApp.config_file=/home/spark/.jupyter/jupyter_lab_config.py \
+              --LabApp.user_settings_dir=/home/spark/.jupyter/user-settings \
+              --LabApp.workspaces_dir=/home/spark/.jupyter/workspaces \
+              --no-browser
+        ports:
+        - containerPort: 8888
+          name: notebook-port
+        env:
+          - name: HOST_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.hostIP
+          - name: POD_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.podIP
+          - name: METASTORE_DB_URL
+            value: "jdbc:postgresql://{{ .Values.postgres.serviceName }}.{{ .Values.namespace }}.svc.cluster.local:5432/{{ .Values.postgres.dbname }}"
+          - name: METASTORE_HOST
+            value: "{{ .Values.postgres.serviceName }}.{{ .Values.namespace }}.svc.cluster.local"
+          - name: HADOOP_HOME
+            value: /opt/spark
+          - name: HADOOP_CONF_DIR
+            value: /opt/spark/conf
+        volumeMounts:
+        - name: event-log
+          mountPath: /opt/spark/spark-events
+        - name: notebook-data
+          mountPath: /home/spark/notebooks
+        - name: spark-warehouse-data
+          mountPath: /opt/spark/warehouse
+        - name: spark-config
+          mountPath: /opt/spark/conf
+        - name: hive-config
+          mountPath: /opt/hive/conf/hive-site.xml
+          subPath: hive-site.xml
+        - name: jupyterlab-config
+          mountPath: /home/spark/.jupyter/jupyter_lab_config.py
+          subPath: jupyter_lab_config.py
+        - name: workfiles
+          mountPath: /opt/spark/workfiles
+   
+      volumes:
+      - name: event-log
+        persistentVolumeClaim:
+          claimName: {{ .Values.pvc.eventLogName | default "spark-event-log-pvc" }}
+      - name: notebook-data
+        persistentVolumeClaim:
+          claimName: {{ .Values.pvc.name }}
+      - name: spark-warehouse-data
+        persistentVolumeClaim:
+          claimName: {{ .Values.pvc.warehouseName | default "spark-warehouse-pvc" }}
+      - name: spark-config
+        configMap:
+          name: {{ .Values.configMaps.sparkConfig }}
+      - name: hive-config
+        configMap:
+          name: {{ .Values.configMaps.hiveConfig }}
+      - name: jupyterlab-config
+        configMap:
+          name: {{ .Values.configMaps.jupyterlabConfig }}
+      - name: workfiles
+        configMap:
+          name: {{ .Values.configMaps.workfiles }}

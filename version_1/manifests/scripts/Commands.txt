@@ -1,0 +1,753 @@
+cd "/mnt/c/Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/Apache_downloads"
+
+-- pre-requisites
+Install required tools
+
+Most Linux systems already have these, but run:
+
+sudo apt update
+sudo apt install -y gnupg wget sha512sum
+
+
+--- 2. Download Apache spark with hadoop
+wget https://downloads.apache.org/spark/spark-4.0.1/spark-4.0.1-bin-hadoop3-connect.tgz
+wget https://downloads.apache.org/spark/spark-4.0.1/spark-4.0.1-bin-hadoop3-connect.tgz.asc
+wget https://downloads.apache.org/spark/spark-4.0.1/spark-4.0.1-bin-hadoop3-connect.tgz.sha512
+wget https://downloads.apache.org/spark/KEYS
+
+
+
+---3. Import Apache Spark KEYS and list them
+
+gpg --import KEYS
+gpg --list-keys
+
+--- 4. Verify the PGP signature
+This ensures the file is authentic and signed by an Apache developer.
+
+gpg --verify spark-4.0.1-bin-hadoop3-connect.tgz.asc spark-4.0.1-bin-hadoop3-connect.tgz
+
+-- 5. Verify the SHA-512 checksum. This ensures the file was not corrupted. Compare the results of the 
+    following 2 commands. Make sure they match exactly
+
+sha512sum spark-4.0.1-bin-hadoop3-connect.tgz
+cat spark-4.0.1-bin-hadoop3-connect.tgz.sha512
+
+--- 6 Install Java
+
+sudo apt update
+sudo apt install openjdk-17-jdk -y
+
+
+-- Extract Spark 4.0.1. Go to the folder where you downloaded the file:
+
+tar -xzf spark-4.0.1-bin-hadoop3-connect.tgz
+
+sudo mv spark-4.0.1-bin-hadoop3-connect /opt/spark
+
+--- Set environment variables. Add this to your ~/.bashrc:
+
+export SPARK_HOME=/opt/spark
+export JAVA_HOME=$(update-alternatives --list java | grep "java-17" | head -n 1 | xargs dirname | xargs dirname)
+export PATH=$SPARK_HOME/bin:$SPARK_HOME/sbin:$JAVA_HOME/bin:$PATH
+
+-- Reload ~/.bashrc
+source ~/.bashrc
+
+-- Check Jave home version. Needs to be Java 17 for Apache Spark 4.0.1
+java -version
+
+-- check that Apache spark is installed
+spark-submit --version
+
+-- Check if python is installed. Returns the python version if python is installed
+python3 --version
+
+-- install python if not already installed 
+sudo apt install python3 python3-pip -y
+
+---------------------
+
+--permanently configure Spark 4.0.1 with Delta Lake 2.13 in spark-defaults.conf. This will ensure that every time you run spark-shell, spark-sql, or pyspark, Delta Lake and optional S3/Delta Sharing support are automatically loaded.
+
+cd $SPARK_HOME/conf
+
+# if the spark-defaults.conf file does not exists create from template
+cp spark-defaults.conf.template spark-defaults.conf
+
+# Append the following to the config file
+sudo tee -a "$SPARK_HOME/conf/spark-defaults.conf" > /dev/null <<'EOF'
+
+# Enable Delta Lake
+spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
+spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+
+# Maven packages for Delta Lake 2.13
+spark.jars.packages=io.delta:delta-spark_2.13:4.0.0,io.delta:delta-contribs_2.13:4.0.0,io.delta:delta-connect-client_2.13:4.0.0,io.delta:delta-connect-server_2.13:4.0.0
+
+# Set maximum length for printed query plan that 
+spark.sql.debug.maxToStringFields=1000
+
+# Set warehouse directory. Default location of managed tables
+spark.sql.warehouse.dir=/mnt/c/delta-lake/Lakehouse
+
+EOF
+
+
+# Verify configuration
+cat spark-defaults.conf
+
+
+# ------------------------ Test Spark setup  ----------------------
+
+# Test delta lake setup using spark-sql
+
+CREATE TABLE delta_test USING DELTA AS SELECT 1 AS id, 'A' AS value;
+
+CREATE TABLE IF NOT EXISTS test_sql
+USING DELTA
+LOCATION '/mnt/d/Lakehouse/test_sql'
+AS SELECT 1 AS id;
+
+SELECT * FROM delta_test;
+
+DROP TABLE IF EXISTS test_sql;
+
+CREATE TABLE IF NOT EXISTS test_sql_2 USING DELTA AS SELECT 1 AS id, 'A' AS value;
+SELECT * FROM test_sql_2;
+DROP TABLE IF EXISTS test_sql_2;
+
+# Test the delta lake is working with pyspark
+
+/*
+from pyspark.sql import SparkSession
+
+# Pyspark OPTION 1:  Create a managed Delta table
+df = spark.createDataFrame([(1, "A"), (2, "B")], ["id", "value"])
+df.write.format("delta").mode("overwrite").saveAsTable("delta_test")
+
+# Read it back
+from delta.tables import DeltaTable
+delta_df = DeltaTable.forName(spark, "delta_test")  # table must be registered
+delta_df.toDF().show()
+
+delta_df = spark.read.format("delta").table("delta_test")
+delta_df.show()
+
+# Pyspark OPTION 2: specify the delta table and specify the path
+df = spark.createDataFrame([(1, "A"), (2, "B")], ["id", "value"])
+df.write.format("delta").mode("overwrite").save("/mnt/d/lakehouse/delta_test")
+
+spark.sql("""
+CREATE TABLE delta_table
+USING DELTA
+LOCATION '/mnt/d/lakehouse/delta_test'
+""")
+
+from delta.tables import DeltaTable
+delta_df = DeltaTable.forPath(spark, "/mnt/d/lakehouse/delta_test")
+delta_df.toDF().show()
+
+delta_df = spark.read.format("delta").load("/mnt/d/lakehouse/delta_test")
+delta_df.show()
+
+####### DELETE delta table in pyspark
+
+import shutil
+
+# remove metadata
+spark.sql("DROP TABLE IF EXISTS delta_table")
+
+# removes file
+shutil.rmtree("/mnt/d/Lakehouse/test_delta_py", ignore_errors=True)
+
+################### write managed table
+
+# sample data
+data = [(1, "A"), (2, "B")]
+df = spark.createDataFrame(data, ["id", "value"])
+
+# ensure database exists (optional)
+spark.sql("CREATE DATABASE IF NOT EXISTS demo_db")
+
+# write as a managed Delta table (no LOCATION -> managed)
+df.write.format("delta").mode("overwrite").saveAsTable("test_managed_table")
+
+# verify
+spark.table("demo_db.managed_table").show()
+
+# cleanup (optional)
+spark.sql("DROP TABLE IF EXISTS demo_db.managed.table")  
+
+
+
+*/
+
+------------------------------- Configuraton files ----------------------\
+
+# make sure the configured paths exists especially log file paths
+USE spark-defaults.conf TO CONFIGURE Delta Lake, warehouse, Hive, ThriftServer, logging
+
+USE spark-env.sh TO CONFIGURE Java, SPARK_HOME, PATH, Python
+
+# ---------------------------- Setup spark environement using config files 
+
+# This file sets all necessary environment variables: JAVA_HOME, SPARK_HOME, and adds Spark/Java to your PATH.
+
+# create the envronment variable file for spark
+cp $SPARK_HOME/conf/spark-env.sh.template $SPARK_HOME/conf/spark-env.sh
+chmod +x $SPARK_HOME/conf/spark-env.sh
+
+OR
+
+# Copy files from known location
+cp -f "/mnt/c/Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/spark-env.sh" spark-env.sh 
+cp -f "/mnt/c/Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/spark-defaults.conf" spark-defaults.conf 
+
+-- reload shell with update config file
+source $SPARK_HOME/conf/spark-env.sh
+
+
+# add environment variables to file then reload the shell
+source $SPARK_HOME/conf/spark-env.sh
+
+
+tar -xzf spark-4.0.1-bin-hadoop3-connect.tgz
+
+sudo mv spark-4.0.1-bin-hadoop3-connect /opt/spark
+tar -xzf spark-4.0.1-bin-hadoop3.tgzcd 
+
+# start thrift server with default configurations (from spark-defaults.conf)
+start-thriftserver.sh
+
+# start thriftserver with interactive configuration
+start-thriftserver.sh \
+  --hiveconf hive.server2.thrift.port=10001 \
+  --executor-memory 2g \
+  --conf spark.cores.max=4 \
+  --conf spark.sql.catalogImplementation=hive \
+  --conf spark.sql.warehouse.dir=/user/hive/warehouse
+
+
+  # --------------------------- check if ThriftServer is running ---------------------------------------
+
+# keep entering the following command until you see ---> "25/12/11 02:22:45 INFO HiveThriftServer2: HiveThriftServer2 started"
+# this means the thriftserver was started successfully
+tail -n 1 /opt/spark/logs/spark-ufuoma_ikporo-org.apache.spark.sql.hive.thriftserver.HiveThriftServer2-1-DRAS-RDW52.out
+
+# check that the port assigned to thriftserver is active with java process
+sudo netstat -tulnp | grep 10000
+or
+sudo ss -tulnp | grep 10000
+
+# see all java processes currently running (Spark processes are java processes)
+sudo ss -tulnp | grep java
+
+# Stop current server
+stop-thriftserver.sh
+
+start-thriftserver.sh \
+  --packages io.delta:delta-spark_2.13:4.0.0,io.delta:delta-contribs_2.13:4.0.0,io.delta:delta-connect-client_2.13:4.0.0,io.delta:delta-connect-server_2.13:4.0.0 \
+  --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
+  --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+
+# Start with Delta Lake packages explicitly
+start-thriftserver.sh \
+  --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
+  --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog \
+  --hiveconf hive.server2.thrift.port=10001 \
+  --executor-memory 2g \
+  --conf spark.cores.max=4 \
+  --conf spark.sql.catalogImplementation=hive \
+  --conf spark.sql.warehouse.dir=/mnt/d/Lakehouse
+
+  # ----------------------------- Test JDBC server-client (ThriftServer ) setup for spark  -----------------------
+
+#Once spark-defaults.conf and spark-env.sh are configured. You can start the thrift server using the following
+
+start-thriftserver
+
+# Test the server works by connecting via a JDBC client like beeline (CLI client included with Spark install)
+
+beeline
+
+# JDBC URI format for remote connection to Spark ThriftServer (with username and password)
+!connect jdbc:hive2://<host>:<port>/<database>;user=<user>;password=<password>
+beeline -u "jdbc:hive2://localhost:10001/default" -n myuser -p mypass
+
+# Local machine connection to thrift server (no username/password)
+!connect jdbc:hive2://localhost:10000
+!connect jdbc:hive2://localhost:10001/default
+beeline -u "jdbc:hive2://localhost:10000/default" -e "SHOW TABLES;"
+
+# Kerberos-secured cluster example
+!connect "jdbc:hive2://<host>:10000/default;principal=hive/_HOST@EXAMPLE.COM"
+$SPARK_HOME/bin/beeline -u "jdbc:hive2://host:10000/default;principal=hive/_HOST@REALM"
+
+  #---------------------------- download maven Artifacts
+
+  cd $SPARK_HOME/jars/delta
+
+# Core Delta Lake
+wget https://repo1.maven.org/maven2/io/delta/delta-spark_2.13/4.0.0/delta-spark_2.13-4.0.0.jar
+wget https://repo1.maven.org/maven2/io/delta/delta-contribs_2.13/4.0.0/delta-contribs_2.13-4.0.0.jar
+
+# Storage modules
+wget https://repo1.maven.org/maven2/io/delta/delta-storage/4.0.0/delta-storage-4.0.0.jar
+wget https://repo1.maven.org/maven2/io/delta/delta-storage-s3-dynamodb/4.0.0/delta-storage-s3-dynamodb-4.0.0.jar
+
+# Delta Connect API
+wget https://repo1.maven.org/maven2/io/delta/delta-connect-client_2.13/4.0.0/delta-connect-client_2.13-4.0.0.jar
+wget https://repo1.maven.org/maven2/io/delta/delta-connect-common_2.13/4.0.0/delta-connect-common_2.13-4.0.0.jar
+wget https://repo1.maven.org/maven2/io/delta/delta-connect-server_2.13/4.0.0/delta-connect-server_2.13-4.0.0.jar
+
+# copy if already downloaded
+cp "/mnt/c//Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/Delta Lake Maven Artifacts/delta-storage-4.0.0.jar" $SPARK_HOME/jars/delta
+cp "/mnt/c//Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/Delta Lake Maven Artifacts/delta-connect-client_2.13-4.0.0.jar" $SPARK_HOME/jars/delta
+cp "/mnt/c//Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/Delta Lake Maven Artifacts/delta-connect-common_2.13-4.0.0.jar" $SPARK_HOME/jars/delta
+cp "/mnt/c//Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/Delta Lake Maven Artifacts/delta-connect-server_2.13-4.0.0.jar" $SPARK_HOME/jars/delta
+cp "/mnt/c//Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/Delta Lake Maven Artifacts/delta-contribs_2.13-4.0.0.jar" $SPARK_HOME/jars/delta
+cp "/mnt/c//Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/Delta Lake Maven Artifacts/delta-spark_2.13-4.0.0.jar" $SPARK_HOME/jars/delta
+cp "$DRAS_ONEDRIVE/Delta Lake/Maven Artifacts/hive-jdbc-4.0.0.jar" $SPARK_HOME/jars/delta/hive-jdbc-4.0.0.jar
+
+# Add the JARs to Spark's classpath automatically. Spark loads all JARs in $SPARK_HOME/jars/ automatically. So link or move them into that directory. do not put Spark connect jars here
+ln -s $SPARK_HOME/jars/delta/*.jar $SPARK_HOME/jars/
+
+------------------------------------------ CONFIGURE Virtual environment --------------------------------
+/*
+Use a virtual environment (recommended)
+
+This is the safest and cleanest method.
+
+Now delta-spark is installed only inside this virtual environment, and it won’t conflict with the system Python.
+
+*/
+#  install the python3-venv
+sudo apt install python3.12-venv
+
+# Create a virtual environment (replace spark-env with your preferred name). virtual environment is recommended for non-debian-packaged python packages (i.e. pyarrow, pandas)
+python3 -m venv ~/spark-env
+
+# Activate it
+source ~/spark-env/bin/activate
+
+#To exit the environment
+deactivate
+
+# Upgrade pip inside the venv
+pip install --upgrade pip
+
+# Install Delta Lake Python package
+pip install delta-spark==4.0.0
+
+-- Install Python package PySpark  
+pip install pyspark==4.0.0
+
+#--------------------------- Install Spark connect dependencies 
+
+# In Spark 3.5+ Spark connect tries to load automatically when you run pyspark
+
+# If using apt or OS-level Python, upgrade pip first:
+sudo apt-get update
+sudo apt-get install python3-pip -y
+pip install --upgrade pip
+
+# install pyarrow >= 11.0.0 (required for Spark 4.x)
+pip install pyarrow pandays
+
+# verify pyarrow version
+python3 -c "import pyarrow; print(pyarrow.__version__)"
+
+# Install Pandas version ≥ 2.0.0 (required for Spark 4.x)
+pip install pandas --upgrade
+
+# verify pandas version 
+python3 -c "import pandas; print(pandas.__version__)"
+
+# Install grpcio and grpcio-status version >=1.48.1 
+sudo apt-get update
+sudo apt-get install -y python3-dev build-essential libgrpc-dev
+pip install grpcio
+
+# install all Spark Connect Dependencies in one line (includes grpcio, grpcio-status, protobuf, pyarrow, pandas)
+pip install grpcio grpcio-status protobuf pyarrow pandas
+
+#-------------------------- Create pyspark shell file to use classic spark (without spark connect) --------------------
+
+Work around for running interactive spark To use classic spark without running into issues with Spark connect not allowing certain delta functions
+
+# Copy script for create interactive spark to get around not being able to use certain delta functions in pyspark
+cp "/mnt/c/Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects/Delta Lake Scripts/pyspark-delta.sh" $HOME/bin/pyspark-delta.sh
+
+--Make file executable
+chmod +x $HOME/bin/pyspark-delta.sh
+
+# Add $HOME/bin to paths
+echo 'export PATH=$HOME/bin:$PATH' >> ~/.bashrc
+source ~/.bashrc
+
+echo 'export DRAS_ONEDRIVE="/mnt/c/Users/Ufuoma_Ikporo/OneDrive - dynamicrisk.net/Dynamic Risk Projects"' >> ~/.bashrc
+source ~/.bashrc
+
+
+cp -f "$DRAS_ONEDRIVE/Delta Lake Scripts/scripts/pyspark-delta.py" $HOME/scripts/pyspark-delta.py
+
+sudo apt update
+sudo apt install -y dos2unix
+
+# Fix the file (remove CRLF from whole file) and make executable
+dos2unix "$HOME/scripts/pyspark-delta.py"
+
+# make file executable
+chmod +x "$HOME/scripts/pyspark-delta.py"
+
+# execute file
+"$HOME/scripts/pyspark-delta.py"
+
+hive-jdbc-4.0.0.jar 
+
+--------------------------------------- SETUP METASTORE ON PostgreSQL
+
+# Install PostgreSQL (if not already installed)
+sudo apt update
+sudo apt install -y postgresql postgresql-contrib
+
+# Start PostgreSQL service:
+sudo service postgresql start
+
+# Check status:
+sudo service postgresql status
+
+####### Create a database and user for Hive Metastore
+
+# Switch to default postgres superuser (created by Postgresql)
+sudo -i -u postgres
+
+# connect to postgresql
+psql
+
+# Create a database and user:
+-- Create database
+CREATE DATABASE hive_metastore;
+
+-- Create user
+CREATE USER hiveuser WITH ENCRYPTED PASSWORD 'hivepassword';
+
+-- Grant privileges
+GRANT ALL PRIVILEGES ON DATABASE hive_metastore TO hiveuser;
+
+-- Allow hiveuser to create objects in the public schema
+GRANT USAGE ON SCHEMA public TO hiveuser;
+GRANT CREATE ON SCHEMA public TO hiveuser;
+
+-- Optional: grant all privileges on existing tables (if any)
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO hiveuser;
+
+-- Optional: grant privileges on sequences (needed for auto-increment columns)
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO hiveuser;
+
+-- Allow hiveuser to use sequences
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO hiveuser;
+
+-- Allow hiveuser to have privileges on future tables automatically
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+   GRANT ALL PRIVILEGES ON TABLES TO hiveuser;
+
+-- Allow hiveuser to have privileges on future sequences automatically
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+   GRANT ALL PRIVILEGES ON SEQUENCES TO hiveuser;
+
+
+# verify permissions
+\dn+   -- check schema privileges
+\ds+   -- check sequences privileges
+
+
+/etc/postgresql/<version>/main/postgresql.conf
+
+
+-- Exit
+\q
+exit
+
+# Install PostgreSQL JDBC Driver and place it in /opt/spark/jars or $SPARK_HOME/jars location
+wget https://jdbc.postgresql.org/download/postgresql-42.7.7.jar -P $SPARK_HOME/jars
+
+cp "$DRAS_ONEDRIVE/Delta Lake/Maven Artifacts/Optional Java files/postgresql-42.7.7.jar" $SPARK_HOME/jars/
+
+# Configure Spark to use PostgreSQL as Metastore by modifying $SPARK_HOME/conf/spark-defaults.conf
+
+# PostgreSQL JDBC URL
+spark.hadoop.javax.jdo.option.ConnectionURL       jdbc:postgresql://localhost:5432/metastore_database
+spark.hadoop.javax.jdo.option.ConnectionDriverName   org.postgresql.Driver
+spark.hadoop.javax.jdo.option.ConnectionUserName     postgresql_user
+spark.hadoop.javax.jdo.option.ConnectionPassword     postgresql_password
+spark.hadoop.datanucleus.autoCreateSchema            true
+spark.hadoop.datanucleus.fixedDatastore              false
+spark.hadoop.datanucleus.autoStartMechanism          SchemaTable
+
+# You may need to change the postgresql authentication method for local connections from peer to md5 to allow local connections without specifying the hostname
+sudo nano /etc/postgresql/<version>/main/pg_hba.conf
+
+# restart postgresql database service after making changes
+sudo service postgresql restart
+
+
+-------------------------------- Postgresql commands
+
+# connect to postgresql as postgres superuser on local host
+psql -d <databasename>
+
+# connect as other user (enter hivepassword when prompted)
+psql -U username -d dbname -W
+
+# connect remotely as database user
+psql -h hostname -U hiveuser -d hive_metastore -W
+
+# switch connection context in postgresql prompt
+\c <database_name> [username]
+\c hive_metastore
+
+# get list of all users and roles
+\du
+
+# get list of users and roles
+SELECT rolname, rolcanlogin, rolsuper, rolvaliduntil
+FROM pg_roles;
+
+------------------------------------------- Network configuration/ Trouble shooting -----------------------------------
+
+# --------------------------- Windows commands 
+
+# for powershell (windows)
+Get-NetRoute
+
+# for cmd shell in windows
+route print
+
+# check the windows process connected to postgreSQL (port 5432) with pid 20424
+tasklist /svc /FI "PID eq 20424"
+
+# Get DNS name of a host using it's ip
+nslookup 10.40.112.209
+
+# Find the the vEthernet (WSL) adapter using "ipconfig". 172.25.128.1 in this case
+
+Ethernet adapter vEthernet (WSL (Hyper-V firewall)):
+
+   Connection-specific DNS Suffix  . :
+   IPv4 Address. . . . . . . . . . . : 172.25.128.1
+   Subnet Mask . . . . . . . . . . . : 255.255.240.0
+   Default Gateway . . . . . . . . . :
+
+# Find the VPN subnet by running "route print" on the windows host and Look for routes p ointing to your VPN interface — 
+# that’s the subnet you need to access from WSL2. in this case it is 10.40.112.0/24 (/24 becuase of Netmask 255.255.255.0)
+
+IPv4 Route Table
+===========================================================================
+Active Routes:
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0    10.40.112.254    10.40.112.209    271
+      10.40.112.0    255.255.255.0         On-link     10.40.112.209    271
+    10.40.112.209  255.255.255.255         On-link     10.40.112.209    271
+    10.40.112.255  255.255.255.255         On-link     10.40.112.209    271
+
+# For remote connections outside the wsl host to PostgreSQL (default port 5432) if there is already a Postgresql server 
+# on the wsl host using default port 5432 change the port for the wsl Postgresql (in postgresql.conf file) to a different port like 5433. 
+# The command below means whenever someone connects/sends packets to port 5433 on the wsl host, forward that traffic to port 5433 
+# on the wsl (172.25.138.132). run in powershell on wsl host
+
+netsh interface portproxy add v4tov4 listenport=5433 listenaddress=0.0.0.0 connectport=5433 connectaddress=172.25.138.132
+
+# check result of portproxy change
+netsh interface portproxy show v4tov4
+
+# remove portproxy rule (the order of the words in the command matter)
+netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=5432
+
+# Check what Windows processes are listening on port 5432 (Default PostgreSQL port) 
+netstat -ano | findstr :5432
+
+Result: "ESTABLISHED" means active connections you can use the pid to get the name of the service connected to it 
+  TCP    0.0.0.0:5432           0.0.0.0:0              LISTENING       14156
+  TCP    127.0.0.1:5432         127.0.0.1:56447        ESTABLISHED     14156
+  TCP    127.0.0.1:56447        127.0.0.1:5432         ESTABLISHED     20424
+  TCP    [::]:5432              [::]:0                 LISTENING       14156
+
+# Check if there is a Windows firewall rule that mentions the words PostgreSQL or 5433
+Get-NetFirewallRule | Where-Object DisplayName -Match "PostgreSQL|5432"
+
+# Create the Windows firewall rule to allow incoming PostgreSQL connections on port 5433
+New-NetFirewallRule `
+  -DisplayName "Allow PostgreSQL 5433" `
+  -Direction Inbound `
+  -Protocol TCP `
+  -LocalPort 5433 `
+  -Action Allow
+
+#-------------------- Linux commands
+
+# Get wsl ip address
+ip addr | grep inet
+OR
+wsl hostname -I
+
+# Show route table 
+ip route
+
+# Add an entry in the route table in wsl to route traffic from the VPN network through the wsl windows host
+sudo ip route add 10.0.0.0/24 via 172.25.128.1
+
+# Delete the old route
+sudo ip route del 10.0.0.0/2
+
+# Setup port forwarding
+nohup kubectl port-forward -n data-platform-dev svc/spark-notebook-svc 8888 --address 0.0.0.0
+# OR
+kubectl port-forward -n data-platform-dev svc/spark-notebook-svc  8888:8888
+
+# Test if a port is open and accepting connections using tcp (address:localhost -- port:8888 )
+nc -zv localhost 8888
+
+# Test HTTP GET request to a website (i.e Jupyter notebook URL)
+curl -si http://127.0.0.1:8888/lab?token=cbb6811edb3c54772ccee98b1be917880f1820f596cfdd56 
+
+
+# Check what at listening at a specific port
+lsof -i :8888
+
+# Check for active processes with the word "port-forward" in it's command or name
+ps -ef | grep "8888"
+
+# find actual windows path for a wsl linux path
+wslpath -w /var/lib/rancher/k3s/storage/pvc-40ea0683-86e0-4ee9-9298-39a9b20e7a39_data-platform-dev_spark-data-pvc/data/spark/lakehouse
+
+------------------ Useful for debugging network issues in
+
+# Show me all TCP ports that are listening, and tell me which program is using them. Filter for port 5433 (I've configured this for wsl PosttgreSQL)
+sudo ss -tlnp | grep 5433
+
+# The "0.0.0.0:5433" output below means PostgreSQL is listening on all IPv4 interfaces (local host, internal network IPs and external IPs)
+# This is what you want to see. The "[::]:5433" output means it is listening for all IPv6 addresses. This means PostgreSQL is configured to 
+# recieve remote "host" connections so long as postgresql.conf and pga_hba.config files aare configured correctly
+
+LISTEN 0      200           0.0.0.0:5433      0.0.0.0:*    users:(("postgres",pid=2349,fd=6))
+LISTEN 0      200              [::]:5433         [::]:*    users:(("postgres",pid=2349,fd=7))
+
+# You can run tcpdump on the PostgreSQL server machine (i.e in wsl) then attempt a remote connection to the PostgreSQL server to see
+# if the packets are reaching the PostgreSQL server. If packet info is being displayed and there is still a connection issue 
+# then it's a PostgreSQL config problem (check pga_hba.conf file) and add the appropriate IP subnet. if no packets are being displayed
+# then it's a windows-side issue (probably a firewall rule blocking it). You may have to install tcpdump first
+
+# It is best practice to update your package lists before installing new software.
+sudo apt update
+
+# Install tcpdump
+sudo apt install -y tcpdump
+
+# run tcpdump to show all network traffic going through this machine on port 5433
+sudo tcpdump -n -i any port 5433
+
+# Original ip route output from Linux (saved here just in case i mess up config)
+default via 172.25.128.1 dev eth0 proto kernel
+172.25.128.0/20 dev eth0 proto kernel scope link src 172.25.138.132
+
+---------------------------------------- USEFUL Pyspark & Spark SQL commands -----------------------------------
+
+# in list databases pyspark using spark sql
+spark.sql("SHOW DATABASES").show()
+spark.catalog.listDatabases()
+
+# list tables 
+spark.sql("SHOW TABLES IN my_database").show()
+spark.catalog.listTables("my_database")
+
+# List Tables in the Current Database
+spark.sql("SHOW TABLES").show()
+
+# Check your current database
+spark.sql("SELECT current_database()").show()
+
+# Switch to a database
+spark.sql("USE my_database")
+
+#--------------------------------- USEFUL LINUX COMMANDS 
+
+# move files using regex to a different folder
+mv $SPARK_HOME/jars/delta/delta-connect-* $SPARK_HOME/jars/connect/
+
+# commands that locate files or programs in Linux
+which command_name
+
+# Findsbinary, source, and man page locations.
+whereis command_name
+
+$SPARK_HOME/sbin/stop-all.sh
+$SPARK_HOME/sbin/stop-thriftserver.sh
+$SPARK_HOME/sbin/start-all.sh
+$SPARK_HOME/sbin/start-thriftserver.sh
+
+$SPARK_HOME/sbin/start-master.sh
+
+# Get IP address
+ip addr | grep inet
+
+#------------------ PostgreSQL configurations in wsl
+
+location
+
+# location of configuration file for configuring connections
+sudo nano /etc/postgresql/<version>/main/pg_hba.conf
+sudo nano /etc/postgresql/18/main/pg_hba.conf
+
+# Other configuration file 
+sudo nano /etc/postgresql/18/main/postgresql.conf
+
+# Check detailed systemd error
+systemctl status postgresql@18-main.service
+
+# Check the logs in case something is wrong  (i.e server does not start)
+journalctl -xeu postgresql@18-main.service
+#----OR 
+sudo tail -n 50 /var/log/postgresql/postgresql-18-main.log
+
+# start PostgreSQL 18 cluster (number depends on version of PostgreSQL installed)
+sudo pg_ctlcluster 18 main start
+
+# reload cluster 
+sudo pg_ctlcluster 18 main reload
+
+# View status of postgresqlcluster
+sudo pg_lsclusters
+
+# check ports what listening on designated postgresql ports 
+sudo netstat -tlnp | grep 5433
+
+#------------------------ Setup Git Repo -----------------------------
+
+cd "$HOME/manifests"   # adjust if different
+git init
+git config user.name "Ufuoma Ikporo"
+git config user.email "Ufuoma.Ikporo@gmail.com"
+
+# Create a .gitignore (optional):
+printf "spark-delta-*.tar\n*.log\n*.tmp\n__pycache__/\n" > .gitignore
+
+# Stage and commit
+git add .
+git commit -m "Initial commit"
+
+# Create an empty repo on GitHub (no README), note its URL. Add remote and push
+git remote add origin https://github.com/ufuomaikporo/Kubernetes.git
+git branch -M main
+git push -u origin main
+
+ssh-keygen -t ed25519 -C "Ufuoma.Ikporo@gmail.com"
+ssh-add ~/.ssh/id_ed25519
+cat ~/.ssh/id_ed25519.pub   # add to GitHub > SSH keys
+git remote set-url origin git@github.com:ufuomaikporo/Kubernetes.git
+git push -u origin main
+
+git remote set-url origin https://github.com/ufuomaikporo/Kubernetes.git
+git config --global credential.helper store
+git push -u origin main   # use GitHub username + PAT as password

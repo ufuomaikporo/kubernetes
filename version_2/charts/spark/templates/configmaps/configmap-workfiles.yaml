@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-workfiles-configmap
+  namespace: {{ .Values.namespace }}
+data:
+{{ include "spark-notebook.loadFiles" (dict "root" $ "path" "files/temp-workfiles/**") | indent 2 }} 

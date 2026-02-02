@@ -1,0 +1,57 @@
+apiVersion: "sparkoperator.k8s.io/v1beta2"
+kind: SparkApplication
+metadata:
+  name: spark-job
+  namespace: data-platform-dev
+  labels:
+    app: spark
+spec:
+  type: Python
+  mode: cluster
+  image: localhost:5000/spark-delta:4.0.1-Build-v1.0
+  imagePullPolicy: Always  # This forces the node to pull the new version from your registry
+  sparkVersion: "4.0.1"
+
+  # Point this to a binary that won't exit
+  mainApplicationFile: "local:///opt/spark/python/pyspark/shell.py"
+  # Pass arguments here instead of using spec.driver.command
+  arguments:
+    - bin/bash
+    - -c
+    - sleep infinity
+
+  sparkConf:
+    "spark.sql.warehouse.dir": "/opt/spark/warehouse"
+    "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension"
+    "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+    "spark.eventLog.enabled": "true"
+    "spark.eventLog.dir": "file:///opt/spark/spark-events"
+    "spark.pyspark.python": "/usr/bin/python3"
+    "spark.pyspark.driver.python": "/usr/bin/python3"
+  
+  volumes:
+    - name: spark-data
+      persistentVolumeClaim:
+        claimName: spark-warehouse-pvc
+    - name: event-log
+      emptyDir: {}
+
+  driver:
+    serviceAccount: spark-operator-spark
+    labels:
+      role: driver
+    volumeMounts:
+      - name: spark-data
+        mountPath: /opt/spark/warehouse
+      - name: event-log
+        mountPath: /opt/spark/spark-events
+
+  executor:
+    instances: 1
+    labels:
+      role: executor
+    volumeMounts:
+      - name: spark-data
+        mountPath: /opt/spark/warehouse
+      - name: event-log
+        mountPath: /opt/spark/spark-events

@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jupyterlab-configmap
+  namespace: {{ .Values.namespace }}
+data:
+  jupyter_lab_config.py: |
+{{ .Files.Get "files/config/jupyter_lab_config.py" | indent 4 }}

@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: data-platform-dev
+  labels:
+    app: postgres
+spec:
+  serviceName: postgres-svc
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      serviceAccountName: postgres-sa
+      securityContext:
+        fsGroup: 999
+        runAsUser: 0
+        runAsGroup: 999
+      containers:
+        - name: postgres
+          image: postgres:18.1
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              echo "Waiting for Vault secrets..."
+              # Matches the destination in agent-config.hcl
+              until [ -f /etc/secrets/postgres/postgres-admin-creds.env ]; do 
+                sleep 1
+              done
+              
+              echo "Secrets found. Sourcing environment..."
+              # Fix potential line-ending issues
+              sed -i 's/\r$//' /etc/secrets/postgres/postgres-admin-creds.env
+              source /etc/secrets/postgres/postgres-admin-creds.env
+              
+              # Ensure mandatory variables are set before starting
+              echo "Starting Postgres as user: $POSTGRES_USER"
+              exec docker-entrypoint.sh postgres
+          ports:
+            - containerPort: 5432
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: postgres-pvc
+              mountPath: /var/lib/postgresql/data/pgdata
+            - name: postgres-config
+              mountPath: /etc/postgresql/conf.d
+            - name: postgres-init
+              mountPath: /docker-entrypoint-initdb.d
+            - name: shared-secrets
+              mountPath: /etc/secrets/postgres
+
+        - name: vault-agent
+          image: hashicorp/vault:1.15
+          command: ["vault", "agent", "-config=/etc/vault/agent-config.hcl"]
+          env:
+            - name: VAULT_ADDR
+              value: "http://vault-dev.vault-dev.svc.cluster.local:8200"
+          volumeMounts:
+            - name: shared-secrets
+              mountPath: /etc/secrets/postgres
+            - name: vault-config
+              mountPath: /etc/vault
+            - name: vault-templates # ADDED: Mount for the .tpl files
+              mountPath: /etc/vault/templates
+
+      volumes:
+        - name: shared-secrets
+          emptyDir:
+            medium: Memory
+        - name: vault-config
+          configMap:
+            name: postgres-vault-agent-config
+        - name: vault-templates # ADDED: Volume containing postgres-admin-creds.tpl
+          configMap:
+            name: postgres-vault-agent-templates
+        - name: postgres-config
+          configMap:
+            name: postgres-config
+        - name: postgres-init
+          configMap:
+            name: postgres-init-scripts
+            defaultMode: 0755
+        - name: postgres-pvc
+          persistentVolumeClaim:
+            claimName: postgres-pvc
+

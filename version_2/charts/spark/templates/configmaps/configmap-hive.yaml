@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hive-configmap
+  namespace: {{ .Values.namespace }}
+data:
+  hive-site.xml: |
+{{ .Files.Get "files/config/hive-site.xml" | indent 4 }}

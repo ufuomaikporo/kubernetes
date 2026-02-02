@@ -1,0 +1,137 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spark-notebook
+  namespace: data-platform-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-notebook
+  template:
+    metadata:
+      labels:
+        app: spark-notebook
+    spec:
+      serviceAccountName: spark-notebook-sa
+      # RECOMMENDED: Ensure both containers can read/write to the shared volume
+      securityContext:
+        fsGroup: 1000 
+      containers:
+      - name: spark-notebook
+        image: localhost:5000/spark-delta:4.0.1-Build-v1.0
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+
+            echo "Waiting for Vault secrets..."
+            while [ ! -f /etc/secrets/postgres/metastore-admin-creds.env ]; do
+              sleep 1
+            done
+
+            echo "Secrets found. Sourcing environment..."
+
+            # Fix line-endings for both files
+            sed -i 's/\r$//' /etc/secrets/postgres/metastore-admin-creds.env
+
+            # Source both files
+            source /etc/secrets/postgres/metastore-admin-creds.env
+
+            # Verify for logs
+            echo "Connecting to metastore as user: $HIVE_METASTORE_DB_USER"
+
+            echo "Starting JupyterLab..."
+            jupyter lab \
+              --ServerApp.ip=0.0.0.0 \
+              --ServerApp.port=8888 \
+              --ServerApp.allow_root=True \
+              --ServerApp.root_dir=/home/spark/notebooks \
+              --ServerApp.config_file=/home/spark/.jupyter/jupyter_lab_config.py \
+              --LabApp.user_settings_dir=/home/spark/.jupyter/user-settings \
+              --LabApp.workspaces_dir=/home/spark/.jupyter/workspaces \
+              --no-browser
+        ports:
+        - containerPort: 8888
+        env:
+          - name: HOST_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.hostIP
+          - name: POD_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.podIP
+          - name: METASTORE_DB_URL
+            value: "jdbc:postgresql://postgres-svc.data-platform-dev.svc.cluster.local:5432/spark_metastore"
+          - name: HADOOP_HOME
+            value: /opt/spark
+          - name: HADOOP_PREFIX
+            value: /opt/spark
+          - name: HADOOP_CONF_DIR
+            value: /opt/spark/conf
+        volumeMounts:
+        - name: shared-secrets
+          mountPath: /etc/secrets/postgres
+        - name: event-log
+          mountPath: /opt/spark/spark-events
+        - name: notebook-data
+          mountPath: /home/spark/notebooks
+        - name: spark-warehouse-data
+          mountPath: /opt/spark/warehouse
+        - name: spark-config
+          mountPath: /opt/spark/conf
+        - name: vault-config
+          mountPath: /etc/vault
+        - name: vault-templates
+          mountPath: /etc/vault/templates
+        - name: hive-config
+          mountPath: /opt/hive/conf/hive-site.xml
+          subPath: hive-site.xml
+        - name: jupyterlab-config
+          mountPath: /home/spark/.jupyter/jupyter_lab_config.py
+          subPath: jupyter_lab_config.py
+   
+      - name: vault-agent
+        image: hashicorp/vault:1.15
+        command: ["vault", "agent", "-config=/etc/vault/agent-config.hcl"]
+        env:
+        - name: VAULT_ADDR
+          value: "http://vault-dev.vault-dev.svc.cluster.local:8200"
+        volumeMounts:
+        # ADD THIS MOUNT so the agent can write the file
+        - name: shared-secrets
+          mountPath: /etc/secrets/postgres
+        - name: vault-config
+          mountPath: /etc/vault
+        - name: vault-templates
+          mountPath: /etc/vault/templates
+
+      volumes:
+      # ADD THIS VOLUME definition
+      - name: shared-secrets
+        emptyDir: {}
+      - name: event-log
+        persistentVolumeClaim:
+          claimName: spark-event-log-pvc
+      - name: notebook-data
+        persistentVolumeClaim:
+          claimName: notebook-data-pvc
+      - name: spark-warehouse-data
+        persistentVolumeClaim:
+          claimName: spark-warehouse-pvc
+      - name: spark-config
+        configMap:
+          name: spark-notebook-config
+      - name: vault-config
+        configMap:
+          name: spark-vault-agent-config
+      - name: vault-templates
+        configMap:
+          name: spark-vault-agent-templates
+      - name: hive-config
+        configMap:
+          name: hive-configmap
+      - name: jupyterlab-config
+        configMap:
+          name: jupyterlab-configmap

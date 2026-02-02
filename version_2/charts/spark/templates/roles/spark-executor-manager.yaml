@@ -1,0 +1,18 @@
+# Create a Role - Defines what actions are allowed within the 
+# specified namespace on the specified resources 
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.rbac.executor.roleName | default (printf "%s-executor-role" (include "spark-notebook.fullname" .)) }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "spark-notebook.labels" . | nindent 4 }}
+    # Explicit component label for RBAC resources
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps", "persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "watch", "delete", "patch", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/log", "pods/status"]
+    verbs: ["get", "list", "watch"]

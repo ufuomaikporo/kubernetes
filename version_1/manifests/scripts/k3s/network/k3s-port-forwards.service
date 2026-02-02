@@ -1,0 +1,12 @@
+[Unit]
+Description=K3s Port-Forwards (Global)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/k3s-network/k3s-port-forwards.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

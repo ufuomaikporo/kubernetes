@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-policies
+  # Ensures this matches the namespace where your vault-init job looks for it
+  namespace: {{ .Release.Namespace }}
+data:
+  postgres-admin-policy.hcl: |
+    # FIX: For KV-v2, the policy must include "data/" after the mount point
+    # Matches the path: kv/data/data-platform-dev/postgres/admin
+    path "kv/data/data-platform-dev/postgres/admin" {
+      capabilities = ["read"]
+    }
+
+    # Optional: Allows the agent to check secret metadata (useful for lease monitoring)
+    path "kv/metadata/data-platform-dev/postgres/admin" {
+      capabilities = ["read", "list"]
+    }
+
+  spark-notebook-policy.hcl: |
+    # Allows Spark to generate dynamic credentials from the database engine
+    path "database/creds/metastore-admin-role" {   
+      capabilities = ["read"]
+    }
+    # Optional: Allows the agent to check lease metadata
+    path "database/leases/metastore-admin-role" {
+      capabilities = ["read", "list"]
+    }
